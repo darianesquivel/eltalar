@@ -6,7 +6,11 @@ import AdminBusinesses, {
 import { getAdminBarrio } from "../../../lib/barrio";
 
 const barrio = await getAdminBarrio(Astro);
-const estado = Astro.url.searchParams.get("estado");
+// Filtros en la URL: los links del dashboard llegan filtrados y al
+// recargar la página seguís viendo lo mismo
+const params = Astro.url.searchParams;
+const estado = params.get("estado");
+const pagina = Math.max(1, Number(params.get("pagina")) || 1);
 ---
 
 <!-- El componente busca y pagina contra la base directamente: con 1700
@@ -27,6 +31,9 @@ const estado = Astro.url.searchParams.get("estado");
       <AdminBusinesses
         barrioId={barrio.id}
         initialTab={isStatusTab(estado) ? estado : undefined}
+        initialQuery={params.get("buscar") ?? ""}
+        initialCategoryId={params.get("categoria") ?? ""}
+        initialPage={pagina - 1}
         client:load
       />
     </div>
