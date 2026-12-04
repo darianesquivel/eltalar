@@ -15,7 +15,6 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { supabaseBrowser } from "../../lib/supabase/browser";
-import IconButton from "./IconButton";
 
 type AdminBusiness = {
   id: string;
@@ -46,9 +45,10 @@ const PAGE_SIZE = 30;
 
 // Estados que separa la tabla principal. "Oculto" = aprobado pero fuera del
 // sitio (is_active = false), p.ej. dado de baja por el chequeo de vigencia.
-type StatusTab = "published" | "hidden" | "rejected" | "all";
+type StatusTab = "pending" | "published" | "hidden" | "rejected" | "all";
 
 const TABS: { key: StatusTab; label: string }[] = [
+  { key: "pending", label: "Pendientes" },
   { key: "published", label: "Publicados" },
   { key: "hidden", label: "Ocultos" },
   { key: "rejected", label: "Rechazados" },
@@ -59,6 +59,7 @@ function applyTabFilter<T extends { eq: any; not: any }>(
   request: T,
   tab: StatusTab,
 ): T {
+  if (tab === "pending") return request.eq("status", "pending");
   if (tab === "published")
     return request.eq("status", "approved").eq("is_active", true);
   if (tab === "hidden")
@@ -70,8 +71,11 @@ function applyTabFilter<T extends { eq: any; not: any }>(
 type AdminBusinessesProps = {
   /** Barrio elegido en el selector del panel (multi-barrio). */
   barrioId: string;
-  /** Pestaña inicial (?estado= en la URL): los links del dashboard llegan filtrados */
+  /** Filtros iniciales, leídos de la URL (?estado=&buscar=&categoria=&pagina=) */
   initialTab?: StatusTab;
+  initialQuery?: string;
+  initialCategoryId?: string;
+  initialPage?: number;
 };
 
 export const isStatusTab = (v: string | null): v is StatusTab =>
@@ -82,16 +86,20 @@ export const isStatusTab = (v: string | null): v is StatusTab =>
 export default function AdminBusinesses({
   barrioId,
   initialTab = "published",
+  initialQuery = "",
+  initialCategoryId = "",
+  initialPage = 0,
 }: AdminBusinessesProps) {
   // Filtros (aplican a la tabla principal)
-  const [query, setQuery] = useState("");
-  const [debounced, setDebounced] = useState("");
-  const [categoryId, setCategoryId] = useState("");
+  const [query, setQuery] = useState(initialQuery);
+  const [debounced, setDebounced] = useState(initialQuery);
+  const [categoryId, setCategoryId] = useState(initialCategoryId);
   const [categories, setCategories] = useState<CategoryOption[]>([]);
 
   // Tabla izquierda: negocios del estado elegido, paginados
   const [tab, setTab] = useState<StatusTab>(initialTab);
   const [counts, setCounts] = useState<Record<StatusTab, number>>({
+    pending: 0,
     published: 0,
     hidden: 0,
     rejected: 0,
@@ -99,12 +107,13 @@ export default function AdminBusinesses({
   });
   const [items, setItems] = useState<AdminBusiness[]>([]);
   const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(0);
+  const [page, setPage] = useState(initialPage);
   const [loading, setLoading] = useState(true);
 
-  // Tabla derecha: pendientes de aprobación
-  const [pending, setPending] = useState<AdminBusiness[]>([]);
-  const [pendingTotal, setPendingTotal] = useState(0);
+  // Selección para acciones en lote (ids de la página visible)
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
 
   // Email/nombre del dueño por negocio, cargados de a una tanda por página
   const [owners, setOwners] = useState<Record<string, OwnerInfo>>({});
@@ -173,27 +182,11 @@ export default function AdminBusinesses({
       TABS.map((t) => applyTabFilter(base(), t.key)),
     );
 
-    setCounts({
-      published: results[0].count ?? 0,
-      hidden: results[1].count ?? 0,
-      rejected: results[2].count ?? 0,
-      all: results[3].count ?? 0,
-    });
-  };
-
-  const loadPending = async () => {
-    const { data, count, error } = await supabaseBrowser
-      .from("businesses")
-      .select(SELECT, { count: "exact" })
-      .eq("barrio_id", barrioId)
-      .eq("status", "pending")
-      .order("created_at", { ascending: false })
-      .limit(100);
-
-    if (!error) {
-      setPending((data as AdminBusiness[]) ?? []);
-      setPendingTotal(count ?? 0);
-    }
+    setCounts(
+      Object.fromEntries(
+        TABS.map((t, i) => [t.key, results[i].count ?? 0]),
+      ) as Record<StatusTab, number>,
+    );
   };
 
   // Carga inicial: categorías para el filtro + ambas tablas
@@ -203,14 +196,13 @@ export default function AdminBusinesses({
       .select("id, name")
       .order("name")
       .then(({ data }) => setCategories((data as CategoryOption[]) ?? []));
-    loadPending();
     loadCounts();
   }, []);
 
   // Con la tanda visible ya cargada, pide los datos del dueño que falten
   // (una sola llamada al RPC por cambio de página/filtro)
   useEffect(() => {
-    const ids = [...items, ...pending]
+    const ids = items
       .filter((b) => b.owner_id && !(b.id in owners))
       .map((b) => b.id);
     if (ids.length === 0) return;
@@ -228,28 +220,42 @@ export default function AdminBusinesses({
           return next;
         });
       });
-  }, [items, pending]);
+  }, [items]);
 
   useEffect(() => {
     const t = setTimeout(() => setDebounced(query), 400);
     return () => clearTimeout(t);
   }, [query]);
 
+  // Al cambiar un filtro se vuelve a la página 1 (salvo en la primera carga,
+  // que respeta la página que venía en la URL)
+  const firstLoad = useRef(true);
   useEffect(() => {
-    setPage(0);
-    loadAll(0, debounced, categoryId, tab);
+    const p = firstLoad.current ? initialPage : 0;
+    firstLoad.current = false;
+    setPage(p);
+    setSelected(new Set());
+    loadAll(p, debounced, categoryId, tab);
   }, [debounced, categoryId, tab]);
 
-  // La pestaña queda en la URL: al recargar o volver atrás, seguís donde estabas
+  // Los filtros quedan en la URL: al recargar, volver atrás o compartir el
+  // link, seguís viendo lo mismo
   useEffect(() => {
     const url = new URL(window.location.href);
-    if (url.searchParams.get("estado") === tab) return;
-    url.searchParams.set("estado", tab);
-    history.replaceState(history.state, "", url);
-  }, [tab]);
+    const set = (k: string, v: string) =>
+      v ? url.searchParams.set(k, v) : url.searchParams.delete(k);
+    set("estado", tab);
+    set("buscar", debounced.trim());
+    set("categoria", categoryId);
+    set("pagina", page > 0 ? String(page + 1) : "");
+    if (url.href !== window.location.href) {
+      history.replaceState(history.state, "", url);
+    }
+  }, [tab, debounced, categoryId, page]);
 
   const goToPage = (p: number) => {
     setPage(p);
+    setSelected(new Set());
     loadAll(p, debounced, categoryId, tab);
   };
 
@@ -257,18 +263,12 @@ export default function AdminBusinesses({
   // se re-consulta todo (lista, pendientes y contadores)
   const refresh = () => {
     loadAll(page, debounced, categoryId, tab);
-    loadPending();
     loadCounts();
   };
 
   // Refleja un cambio de estado en ambas tablas sin re-consultar todo
   const patchLocal = (id: string, patch: Partial<AdminBusiness>) => {
     setItems((prev) => prev.map((b) => (b.id === id ? { ...b, ...patch } : b)));
-    setPending((prev) =>
-      prev
-        .map((b) => (b.id === id ? { ...b, ...patch } : b))
-        .filter((b) => b.status === "pending"),
-    );
   };
 
   const setStatus = async (id: string, status: string) => {
@@ -377,7 +377,6 @@ export default function AdminBusinesses({
       }
 
       setItems((prev) => prev.filter((b) => b.id !== id));
-      setPending((prev) => prev.filter((b) => b.id !== id));
       setTotal((n) => Math.max(0, n - 1));
       loadCounts();
     } catch (err) {
@@ -389,132 +388,211 @@ export default function AdminBusinesses({
     }
   };
 
+  // -------------------------------------------------------------------------
+  // Acciones en lote: se aplican de a una (mismos RPCs que las individuales)
+  // y al final se re-consulta todo. Si alguna falla, se avisa cuántas.
+  // -------------------------------------------------------------------------
+  const runBulk = async (
+    label: string,
+    fn: (id: string) => PromiseLike<{ error: unknown }>,
+  ) => {
+    const ids = [...selected];
+    if (ids.length === 0) return;
+    setBulkBusy(true);
+    setActionError(null);
+    let failed = 0;
+    for (const id of ids) {
+      const { error } = await fn(id);
+      if (error) {
+        console.error(error);
+        failed++;
+      }
+    }
+    if (failed > 0) {
+      setActionError(`${label}: fallaron ${failed} de ${ids.length}`);
+    }
+    setSelected(new Set());
+    setConfirmBulkDelete(false);
+    setBulkBusy(false);
+    refresh();
+  };
+
+  const bulkStatus = (status: string) =>
+    runBulk(status === "approved" ? "Aprobar" : "Rechazar", (id) =>
+      supabaseBrowser.rpc("admin_set_business_status", {
+        p_business_id: id,
+        p_status: status,
+      }),
+    );
+
+  const bulkActive = (active: boolean) =>
+    runBulk(active ? "Mostrar" : "Ocultar", (id) =>
+      supabaseBrowser.rpc("admin_set_business_active", {
+        p_business_id: id,
+        p_active: active,
+      }),
+    );
+
+  const bulkDelete = async () => {
+    const ids = [...selected];
+    setBulkBusy(true);
+    for (const id of ids) await remove(id);
+    setSelected(new Set());
+    setConfirmBulkDelete(false);
+    setBulkBusy(false);
+  };
+
+  const toggleSelected = (id: string) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  const allSelected =
+    items.length > 0 && items.every((b) => selected.has(b.id));
+  const toggleAll = () =>
+    setSelected(allSelected ? new Set() : new Set(items.map((b) => b.id)));
+
+  // -------------------------------------------------------------------------
+  // Botones: con texto y tamaño cómodo para el dedo (antes eran íconos de
+  // 24 px). Los peligrosos piden confirmación en el mismo lugar.
+  // -------------------------------------------------------------------------
+  const btn =
+    "inline-flex min-h-10 items-center gap-1.5 rounded-xl border px-3 text-sm font-semibold transition disabled:opacity-40";
+  const BTN = {
+    default: `${btn} border-gray-200 bg-white text-gray-700 hover:bg-gray-50`,
+    success: `${btn} border-green-600 bg-green-600 text-white hover:bg-green-700`,
+    danger: `${btn} border-red-200 bg-white text-red-600 hover:bg-red-50`,
+    dangerSolid: `${btn} border-red-600 bg-red-600 text-white hover:bg-red-700`,
+    warning: `${btn} border-amber-200 bg-white text-amber-700 hover:bg-amber-50`,
+    featured: `${btn} border-amber-300 bg-amber-100 text-amber-700 hover:bg-amber-200`,
+  };
+
   const actions = (b: AdminBusiness) =>
     confirmRemoveOwner === b.id ? (
       <>
-        <span className="text-[11px] font-semibold text-amber-700">
-          ¿Quitar dueño?
+        <span className="text-sm font-semibold text-amber-700">
+          ¿Quitar el dueño? El negocio vuelve a ser reclamable.
         </span>
-        <IconButton
-          small
-          label="Sí, quitar dueño"
-          variant="warning"
+        <button
+          type="button"
+          className={BTN.warning}
           disabled={busy === b.id}
           onClick={() => removeOwner(b.id)}
         >
-          <Check size={13} />
-        </IconButton>
-        <IconButton
-          small
-          label="Cancelar"
+          <Check size={16} /> Sí, quitar
+        </button>
+        <button
+          type="button"
+          className={BTN.default}
           onClick={() => setConfirmRemoveOwner(null)}
         >
-          <X size={13} />
-        </IconButton>
+          Cancelar
+        </button>
       </>
     ) : confirmDelete === b.id ? (
       <>
-        <span className="text-[11px] font-semibold text-red-600">¿Borrar?</span>
-        <IconButton
-          small
-          label="Sí, borrar definitivamente"
-          variant="danger"
+        <span className="text-sm font-semibold text-red-600">
+          ¿Borrar para siempre, con sus fotos?
+        </span>
+        <button
+          type="button"
+          className={BTN.dangerSolid}
           disabled={busy === b.id}
           onClick={() => remove(b.id)}
         >
-          <Check size={13} />
-        </IconButton>
-        <IconButton
-          small
-          label="Cancelar"
+          <Trash2 size={16} /> Sí, borrar
+        </button>
+        <button
+          type="button"
+          className={BTN.default}
           onClick={() => setConfirmDelete(null)}
         >
-          <X size={13} />
-        </IconButton>
+          Cancelar
+        </button>
       </>
     ) : (
       <>
         {b.status !== "approved" && (
-          <IconButton
-            small
-            label="Aprobar y publicar"
-            variant="success"
+          <button
+            type="button"
+            className={BTN.success}
             disabled={busy === b.id}
             onClick={() => setStatus(b.id, "approved")}
           >
-            <Check size={13} />
-          </IconButton>
+            <Check size={16} /> Aprobar
+          </button>
         )}
-        {b.status !== "rejected" && (
-          <IconButton
-            small
-            label="Rechazar"
-            variant="danger"
+        {b.status === "pending" && (
+          <button
+            type="button"
+            className={BTN.danger}
             disabled={busy === b.id}
             onClick={() => setStatus(b.id, "rejected")}
           >
-            <Ban size={13} />
-          </IconButton>
+            <Ban size={16} /> Rechazar
+          </button>
         )}
+        <a href={`/app/negocios/${b.id}`} className={BTN.default}>
+          <Pencil size={16} /> Editar
+        </a>
         {b.status === "approved" && (
-          <IconButton
-            small
-            label={
-              b.is_active
-                ? "Ocultar del sitio (queda aprobado)"
-                : "Volver a mostrar en el sitio"
-            }
-            variant={b.is_active ? "default" : "success"}
+          <button
+            type="button"
+            className={BTN.default}
             disabled={busy === b.id}
             onClick={() => toggleActive(b.id, !b.is_active)}
+            title={
+              b.is_active
+                ? "Lo saca del sitio sin borrarlo (queda aprobado)"
+                : "Lo vuelve a mostrar en el sitio"
+            }
           >
-            {b.is_active ? <EyeOff size={13} /> : <Eye size={13} />}
-          </IconButton>
+            {b.is_active ? <EyeOff size={16} /> : <Eye size={16} />}
+            {b.is_active ? "Ocultar" : "Mostrar"}
+          </button>
         )}
         {b.status === "approved" && (
-          <IconButton
-            small
-            label={b.is_featured ? "Quitar destacado" : "Destacar"}
-            variant="warning"
-            active={b.is_featured === true}
+          <button
+            type="button"
+            className={b.is_featured ? BTN.featured : BTN.default}
             disabled={busy === b.id}
             onClick={() => toggleFeatured(b.id, !b.is_featured)}
           >
-            <Star size={13} fill={b.is_featured ? "currentColor" : "none"} />
-          </IconButton>
+            <Star size={16} fill={b.is_featured ? "currentColor" : "none"} />
+            {b.is_featured ? "Destacado" : "Destacar"}
+          </button>
         )}
         {b.is_active && (
-          <IconButton
-            small
-            label="Ver ficha pública"
+          <a
             href={`/negocios/${b.slug}`}
+            target="_blank"
+            rel="noreferrer"
+            className={BTN.default}
           >
-            <ExternalLink size={13} />
-          </IconButton>
+            <ExternalLink size={16} /> Ver
+          </a>
         )}
-        <IconButton small label="Editar" href={`/app/negocios/${b.id}`}>
-          <Pencil size={13} />
-        </IconButton>
         {b.owner_id && (
-          <IconButton
-            small
-            label="Quitar dueño (queda reclamable)"
-            variant="warning"
+          <button
+            type="button"
+            className={BTN.warning}
             disabled={busy === b.id}
             onClick={() => setConfirmRemoveOwner(b.id)}
           >
-            <UserX size={13} />
-          </IconButton>
+            <UserX size={16} /> Quitar dueño
+          </button>
         )}
-        <IconButton
-          small
-          label="Borrar"
-          variant="danger"
+        <button
+          type="button"
+          className={BTN.danger}
           disabled={busy === b.id}
           onClick={() => setConfirmDelete(b.id)}
         >
-          <Trash2 size={13} />
-        </IconButton>
+          <Trash2 size={16} /> Borrar
+        </button>
       </>
     );
 
@@ -527,64 +605,78 @@ export default function AdminBusinesses({
         })
       : null;
 
-  const statusLabel = (b: AdminBusiness) =>
-    b.status === "approved" ? (
-      b.is_active ? (
-        <span className="text-green-600">publicado</span>
-      ) : (
-        <span className="text-gray-500">oculto</span>
-      )
-    ) : b.status === "rejected" ? (
-      <span className="text-red-500">rechazado</span>
-    ) : (
-      <span className="text-yellow-600">pendiente</span>
+  const statusBadge = (b: AdminBusiness) => {
+    const [label, cls] =
+      b.status === "approved"
+        ? b.is_active
+          ? ["Publicado", "bg-green-100 text-green-700"]
+          : ["Oculto", "bg-gray-200 text-gray-600"]
+        : b.status === "rejected"
+          ? ["Rechazado", "bg-red-100 text-red-600"]
+          : ["Pendiente", "bg-yellow-100 text-yellow-800"];
+    return (
+      <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${cls}`}>
+        {label}
+      </span>
     );
+  };
 
-  const row = (b: AdminBusiness) => (
-    <tr
+  const card = (b: AdminBusiness) => (
+    <li
       key={b.id}
-      className={`border-b border-gray-100 last:border-0 ${busy === b.id ? "opacity-50" : ""}`}
+      className={`flex gap-3 border-b border-gray-100 px-4 py-4 last:border-0 ${
+        selected.has(b.id) ? "bg-green-50/60" : ""
+      } ${busy === b.id ? "opacity-50" : ""}`}
     >
-      <td className="max-w-0 py-1 pl-3 pr-2">
-        <p className="truncate text-xs font-semibold" title={b.name}>
-          {b.is_featured && <span className="text-amber-500">⭐ </span>}
-          {b.name}
-        </p>
-        <p
-          className="truncate text-[10px] text-gray-400"
-          title={b.address ?? ""}
-        >
-          {statusLabel(b)}
-          {b.created_at && ` · alta ${fmtDate(b.created_at)}`}
-          {b.is_featured &&
-            b.featured_until &&
-            ` · ⭐ hasta ${fmtDate(b.featured_until)}`}
-          {!b.owner_id && " · sin dueño"}
-          {b.address && ` · ${b.address}`}
-        </p>
-        {b.owner_id && (
-          <p
-            className="truncate text-[10px] font-medium text-sky-700"
-            title={owners[b.id]?.owner_email ?? undefined}
-          >
-            dueño: {owners[b.id]?.owner_email ?? "…"}
-            {owners[b.id]?.owner_name && ` (${owners[b.id].owner_name})`}
-            {owners[b.id] &&
-              (owners[b.id].claimed_at
-                ? ` · lo gestiona desde ${fmtDate(owners[b.id].claimed_at)}`
-                : " · lo cargó él mismo")}
+      <input
+        type="checkbox"
+        checked={selected.has(b.id)}
+        onChange={() => toggleSelected(b.id)}
+        aria-label={`Seleccionar ${b.name}`}
+        className="mt-1 h-5 w-5 shrink-0 cursor-pointer accent-green-600"
+      />
+      <div className="min-w-0 flex-1 space-y-2">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-base font-semibold">
+              {b.is_featured && <span className="text-amber-500">⭐ </span>}
+              {b.name}
+            </p>
+            {statusBadge(b)}
+          </div>
+          <p className="text-sm text-gray-500">
+            {b.address ?? "Sin dirección"}
+            {b.created_at && ` · alta ${fmtDate(b.created_at)}`}
+            {b.is_featured &&
+              b.featured_until &&
+              ` · destacado hasta ${fmtDate(b.featured_until)}`}
           </p>
-        )}
-      </td>
-      <td className="w-px whitespace-nowrap py-1 pr-3">
-        <div className="flex items-center justify-end gap-1">{actions(b)}</div>
-      </td>
-    </tr>
+          <p className="text-sm">
+            {b.owner_id ? (
+              <span className="text-sky-700">
+                Dueño: {owners[b.id]?.owner_email ?? "…"}
+                {owners[b.id]?.owner_name && ` (${owners[b.id].owner_name})`}
+                {owners[b.id] &&
+                  (owners[b.id].claimed_at
+                    ? ` · lo gestiona desde ${fmtDate(owners[b.id].claimed_at)}`
+                    : " · lo cargó él mismo")}
+              </span>
+            ) : (
+              <span className="text-gray-400">Sin dueño (reclamable)</span>
+            )}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">{actions(b)}</div>
+      </div>
+    </li>
   );
 
   const lastPage = Math.max(0, Math.ceil(total / PAGE_SIZE) - 1);
   const from = total === 0 ? 0 : page * PAGE_SIZE + 1;
   const to = Math.min(total, (page + 1) * PAGE_SIZE);
+  const selectedItems = items.filter((b) => selected.has(b.id));
+  const anyApprovedSel = selectedItems.some((b) => b.status === "approved");
+  const anyNotApprovedSel = selectedItems.some((b) => b.status !== "approved");
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-4">
@@ -592,14 +684,14 @@ export default function AdminBusinesses({
       <div className="flex shrink-0 flex-wrap gap-2">
         <div className="relative min-w-52 flex-1">
           <Search
-            size={16}
+            size={18}
             className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
           />
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Buscar por nombre o dirección…"
-            className="field pl-9"
+            className="field pl-10"
           />
         </div>
         <select
@@ -616,6 +708,41 @@ export default function AdminBusinesses({
         </select>
       </div>
 
+      {/* Pestañas por estado */}
+      <div
+        className="flex shrink-0 flex-wrap gap-2"
+        role="tablist"
+        aria-label="Estado"
+      >
+        {TABS.map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            role="tab"
+            aria-selected={tab === t.key}
+            onClick={() => setTab(t.key)}
+            className={`inline-flex min-h-10 items-center gap-2 rounded-full px-4 text-sm font-semibold transition ${
+              tab === t.key
+                ? "bg-gray-900 text-white"
+                : "bg-white text-gray-600 shadow-sm hover:bg-gray-50"
+            }`}
+          >
+            {t.label}
+            <span
+              className={`rounded-full px-2 py-0.5 text-xs tabular-nums ${
+                t.key === "pending" && counts.pending > 0 && tab !== t.key
+                  ? "bg-red-500 text-white"
+                  : tab === t.key
+                    ? "bg-white/20"
+                    : "bg-gray-100"
+              }`}
+            >
+              {counts[t.key]}
+            </span>
+          </button>
+        ))}
+      </div>
+
       {actionError && (
         <p
           role="alert"
@@ -625,109 +752,149 @@ export default function AdminBusinesses({
         </p>
       )}
 
-      {/* Dos tablas lado a lado: todos | pendientes */}
-      <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-2">
-        {/* NEGOCIOS POR ESTADO */}
-        <div className="flex min-h-0 flex-col gap-2">
-          <div className="flex shrink-0 flex-wrap gap-1 self-start rounded-xl bg-gray-200/70 p-1">
-            {TABS.map((t) => (
+      {/* Barra de selección / acciones en lote */}
+      <div
+        className={`flex shrink-0 flex-wrap items-center gap-2 rounded-2xl px-4 py-2 ${
+          selected.size > 0 ? "bg-gray-900 text-white" : "bg-white shadow-sm"
+        }`}
+      >
+        <label className="flex min-h-10 cursor-pointer items-center gap-2 pr-2 text-sm font-semibold">
+          <input
+            type="checkbox"
+            checked={allSelected}
+            onChange={toggleAll}
+            className="h-5 w-5 cursor-pointer accent-green-600"
+          />
+          {selected.size > 0
+            ? `${selected.size} seleccionado${selected.size === 1 ? "" : "s"}`
+            : "Seleccionar todos en esta página"}
+        </label>
+        {selected.size > 0 &&
+          (confirmBulkDelete ? (
+            <>
+              <span className="text-sm font-semibold text-red-300">
+                ¿Borrar {selected.size} negocio{selected.size === 1 ? "" : "s"}{" "}
+                para siempre?
+              </span>
               <button
-                key={t.key}
                 type="button"
-                onClick={() => setTab(t.key)}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                  tab === t.key
-                    ? "bg-white text-gray-900 shadow-sm"
-                    : "text-gray-500 hover:text-gray-700"
-                }`}
+                className={BTN.dangerSolid}
+                disabled={bulkBusy}
+                onClick={bulkDelete}
               >
-                {t.label}
-                <span
-                  className={`rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${
-                    tab === t.key
-                      ? "bg-gray-100 text-gray-600"
-                      : "bg-gray-300/60 text-gray-600"
-                  }`}
-                >
-                  {counts[t.key]}
-                </span>
+                <Trash2 size={16} /> Sí, borrar
               </button>
-            ))}
-          </div>
-
-          <div className="min-h-0 flex-1 overflow-y-auto rounded-xl bg-white shadow-sm">
-            <table className="w-full table-fixed">
-              <tbody>
-                {items.map(row)}
-                {!loading && items.length === 0 && (
-                  <tr>
-                    <td colSpan={2} className="px-4 py-6 text-sm text-gray-500">
-                      Ningún negocio coincide con esos filtros.
-                    </td>
-                  </tr>
-                )}
-                {loading && (
-                  <tr>
-                    <td colSpan={2} className="px-4 py-6 text-sm text-gray-400">
-                      Cargando…
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Paginado */}
-          <div className="flex shrink-0 items-center justify-between text-xs text-gray-500">
-            <span>
-              {from}–{to} de {total}
-            </span>
-            <div className="flex items-center gap-1">
-              <IconButton
-                small
-                label="Página anterior"
-                disabled={page === 0 || loading}
-                onClick={() => goToPage(page - 1)}
+              <button
+                type="button"
+                className={BTN.default}
+                onClick={() => setConfirmBulkDelete(false)}
               >
-                <ChevronLeft size={13} />
-              </IconButton>
-              <span className="px-1 tabular-nums">
-                {page + 1}/{lastPage + 1}
-              </span>
-              <IconButton
-                small
-                label="Página siguiente"
-                disabled={page >= lastPage || loading}
-                onClick={() => goToPage(page + 1)}
-              >
-                <ChevronRight size={13} />
-              </IconButton>
-            </div>
-          </div>
-        </div>
-
-        {/* PENDIENTES */}
-        <div className="flex min-h-0 flex-col gap-2">
-          <h2 className="shrink-0 text-sm font-semibold text-gray-500">
-            Pendientes de aprobación{" "}
-            {pendingTotal > 0 && (
-              <span className="ml-1 rounded-full bg-yellow-100 px-2.5 py-0.5 text-xs text-yellow-700">
-                {pendingTotal}
-              </span>
-            )}
-          </h2>
-
-          {pending.length > 0 ? (
-            <div className="min-h-0 flex-1 overflow-y-auto rounded-xl bg-white shadow-sm">
-              <table className="w-full table-fixed">
-                <tbody>{pending.map(row)}</tbody>
-              </table>
-            </div>
+                Cancelar
+              </button>
+            </>
           ) : (
-            <p className="rounded-xl bg-gray-50 px-5 py-3 text-sm text-gray-500">
-              No hay negocios esperando revisión. 👌
-            </p>
+            <>
+              {anyNotApprovedSel && (
+                <button
+                  type="button"
+                  className={BTN.success}
+                  disabled={bulkBusy}
+                  onClick={() => bulkStatus("approved")}
+                >
+                  <Check size={16} /> Aprobar
+                </button>
+              )}
+              {anyNotApprovedSel && (
+                <button
+                  type="button"
+                  className={BTN.danger}
+                  disabled={bulkBusy}
+                  onClick={() => bulkStatus("rejected")}
+                >
+                  <Ban size={16} /> Rechazar
+                </button>
+              )}
+              {anyApprovedSel && (
+                <button
+                  type="button"
+                  className={BTN.default}
+                  disabled={bulkBusy}
+                  onClick={() => bulkActive(false)}
+                >
+                  <EyeOff size={16} /> Ocultar
+                </button>
+              )}
+              {anyApprovedSel && (
+                <button
+                  type="button"
+                  className={BTN.default}
+                  disabled={bulkBusy}
+                  onClick={() => bulkActive(true)}
+                >
+                  <Eye size={16} /> Mostrar
+                </button>
+              )}
+              <button
+                type="button"
+                className={BTN.danger}
+                disabled={bulkBusy}
+                onClick={() => setConfirmBulkDelete(true)}
+              >
+                <Trash2 size={16} /> Borrar
+              </button>
+              <button
+                type="button"
+                className="ml-auto inline-flex min-h-10 items-center gap-1 px-2 text-sm font-semibold text-gray-300 hover:text-white"
+                onClick={() => setSelected(new Set())}
+              >
+                <X size={16} /> Deseleccionar
+              </button>
+            </>
+          ))}
+        {bulkBusy && <span className="text-sm text-gray-300">Aplicando…</span>}
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto rounded-2xl bg-white shadow-sm">
+        <ul>
+          {items.map(card)}
+          {!loading && items.length === 0 && (
+            <li className="px-5 py-8 text-sm text-gray-500">
+              {tab === "pending"
+                ? "No hay negocios esperando revisión. 👌"
+                : "Ningún negocio coincide con esos filtros."}
+            </li>
           )}
+          {loading && (
+            <li className="px-5 py-8 text-sm text-gray-400">Cargando…</li>
+          )}
+        </ul>
+      </div>
+
+      {/* Paginado */}
+      <div className="flex shrink-0 items-center justify-between text-sm text-gray-500">
+        <span>
+          {from}–{to} de {total.toLocaleString("es-AR")}
+        </span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            className={BTN.default}
+            disabled={page === 0 || loading}
+            onClick={() => goToPage(page - 1)}
+          >
+            <ChevronLeft size={16} /> Anterior
+          </button>
+          <span className="px-1 tabular-nums">
+            {page + 1} / {lastPage + 1}
+          </span>
+          <button
+            type="button"
+            className={BTN.default}
+            disabled={page >= lastPage || loading}
+            onClick={() => goToPage(page + 1)}
+          >
+            Siguiente <ChevronRight size={16} />
+          </button>
         </div>
       </div>
     </div>
