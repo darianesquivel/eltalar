@@ -16,6 +16,26 @@ const { data: claims } = await supabase
   .eq("businesses.barrio_id", barrio.id)
   .eq("status", "pending")
   .order("created_at");
+
+// Historial: los últimos reclamos resueltos, para saber qué se aprobó y a
+// quién se le transfirió cada negocio
+const { data: resolved } = await supabase
+  .from("business_claims")
+  .select(
+    "id, business_id, claimer_email, status, created_at, businesses!inner ( name, barrio_id )",
+  )
+  .eq("businesses.barrio_id", barrio.id)
+  .neq("status", "pending")
+  .order("created_at", { ascending: false })
+  .limit(50);
+
+const fmtDate = (d: string) =>
+  new Date(d).toLocaleDateString("es-AR", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "2-digit",
+    timeZone: "America/Argentina/Buenos_Aires",
+  });
 ---
 
 <AdminLayout title="Reclamos">
@@ -30,5 +50,37 @@ const { data: claims } = await supabase
     </div>
 
     <ClaimsManager claims={claims ?? []} client:load />
+
+    {
+      resolved && resolved.length > 0 && (
+        <section class="space-y-3">
+          <h2 class="text-lg font-semibold">Resueltos</h2>
+          <ul class="divide-y divide-gray-100 rounded-2xl bg-white shadow-sm">
+            {resolved.map((c) => (
+              <li class="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-sm">
+                <a
+                  href={`/app/negocios/${c.business_id}`}
+                  class="font-semibold hover:underline"
+                >
+                  {c.businesses?.name}
+                </a>
+                <span class="text-gray-500">
+                  {c.claimer_email ?? "?"} · pedido el {fmtDate(c.created_at)}
+                </span>
+                <span
+                  class={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                    c.status === "approved"
+                      ? "bg-green-100 text-green-700"
+                      : "bg-red-100 text-red-600"
+                  }`}
+                >
+                  {c.status === "approved" ? "Aprobado" : "Rechazado"}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )
+    }
   </div>
 </AdminLayout>

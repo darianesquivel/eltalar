@@ -1,9 +1,12 @@
 ---
 import AdminLayout from "../../../layouts/AdminLayout.astro";
-import AdminBusinesses from "../../../components/app/AdminBusinesses";
+import AdminBusinesses, {
+  isStatusTab,
+} from "../../../components/app/AdminBusinesses";
 import { getAdminBarrio } from "../../../lib/barrio";
 
 const barrio = await getAdminBarrio(Astro);
+const estado = Astro.url.searchParams.get("estado");
 ---
 
 <!-- El componente busca y pagina contra la base directamente: con 1700
@@ -21,7 +24,11 @@ const barrio = await getAdminBarrio(Astro);
     </div>
 
     <div class="min-h-0 flex-1">
-      <AdminBusinesses barrioId={barrio.id} client:load />
+      <AdminBusinesses
+        barrioId={barrio.id}
+        initialTab={isStatusTab(estado) ? estado : undefined}
+        client:load
+      />
     </div>
   </div>
 </AdminLayout>

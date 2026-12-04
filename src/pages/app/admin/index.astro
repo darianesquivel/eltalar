@@ -3,6 +3,10 @@ import AdminLayout from "../../../layouts/AdminLayout.astro";
 import { createSupabaseServer } from "../../../lib/supabase/server";
 import { getAdminBarrio } from "../../../lib/barrio";
 import { todayInArgentina } from "../../../lib/hours";
+import { cdnImage } from "../../../lib/images";
+import ReviewInbox, {
+  type InboxItem,
+} from "../../../components/app/ReviewInbox";
 
 // El middleware ya validó que sea admin
 const supabase = createSupabaseServer(Astro);
@@ -17,8 +21,6 @@ const count = (q: PromiseLike<{ count: number | null }>) =>
 // no tienen barrio propio: se filtra por el del negocio (join !inner)
 const [
   activos,
-  pendientes,
-  reclamos,
   mensajes,
   alertasActivas,
   turnosFuturos,
@@ -27,8 +29,6 @@ const [
   eventosVigentes,
   destacadosPagos,
   susActivas,
-  resenasPendientes,
-  avisosPendientes,
 ] = await Promise.all([
   count(
     supabase
@@ -36,23 +36,6 @@ const [
       .select("id", { count: "exact", head: true })
       .eq("barrio_id", barrio.id)
       .eq("is_active", true),
-  ),
-  count(
-    supabase
-      .from("businesses")
-      .select("id", { count: "exact", head: true })
-      .eq("barrio_id", barrio.id)
-      .eq("status", "pending"),
-  ),
-  count(
-    supabase
-      .from("business_claims")
-      .select("id, businesses!inner(barrio_id)", {
-        count: "exact",
-        head: true,
-      })
-      .eq("businesses.barrio_id", barrio.id)
-      .eq("status", "pending"),
   ),
   count(
     supabase
@@ -124,24 +107,6 @@ const [
       .eq("businesses.barrio_id", barrio.id)
       .eq("status", "active"),
   ),
-  // Reseñas esperando moderación (se publican recién cuando se aprueban)
-  count(
-    supabase
-      .from("reviews")
-      .select("id, businesses!inner(barrio_id)", {
-        count: "exact",
-        head: true,
-      })
-      .eq("businesses.barrio_id", barrio.id)
-      .eq("status", "pending"),
-  ),
-  count(
-    supabase
-      .from("classifieds")
-      .select("id", { count: "exact", head: true })
-      .eq("barrio_id", barrio.id)
-      .eq("status", "pending"),
-  ),
 ]);
 
 // Uso vs límites del plan Free de Supabase (RPC admin_usage_stats).
@@ -182,126 +147,300 @@ const limits = usage
 
 const limitsAttention = limits?.some((l) => l.pct >= 70) ?? false;
 
-const CARDS = [
+// ---------------------------------------------------------------------------
+// Bandeja "Para revisar": el detalle de cada pendiente, para resolverlo acá
+// mismo. Son pocas filas (solo lo que espera decisión).
+// ---------------------------------------------------------------------------
+const [
+  { data: pendBusinesses },
+  { data: pendClaims },
+  { data: pendReviews },
+  { data: pendClassifieds },
+] = await Promise.all([
+  supabase
+    .from("businesses")
+    .select("id, name, slug, address, phone, whatsapp, owner_id, created_at")
+    .eq("barrio_id", barrio.id)
+    .eq("status", "pending")
+    .order("created_at"),
+  supabase
+    .from("business_claims")
+    .select(
+      "id, business_id, claimer_email, message, created_at, businesses!inner ( name, slug, address, phone, owner_id, is_active, barrio_id )",
+    )
+    .eq("businesses.barrio_id", barrio.id)
+    .eq("status", "pending")
+    .order("created_at"),
+  supabase
+    .from("reviews")
+    .select(
+      "id, business_id, author_name, rating, comment, created_at, businesses!inner ( name, slug, barrio_id )",
+    )
+    .eq("businesses.barrio_id", barrio.id)
+    .eq("status", "pending")
+    .order("created_at"),
+  supabase
+    .from("classifieds")
+    .select(
+      "id, category, title, description, price_text, whatsapp, author_name, photo_url, created_at",
+    )
+    .eq("barrio_id", barrio.id)
+    .eq("status", "pending")
+    .order("created_at"),
+]);
+
+// Email de quien cargó cada negocio pendiente (vive en auth.users)
+const ownerIds = (pendBusinesses ?? []).map((b) => b.id);
+const { data: ownerInfo } = ownerIds.length
+  ? await supabase.rpc("admin_business_owner_info", {
+      p_business_ids: ownerIds,
+    })
+  : { data: [] };
+const ownerEmail = new Map(
+  (ownerInfo ?? []).map((o) => [o.business_id, o.owner_email]),
+);
+
+const contact = (phone?: string | null, whatsapp?: string | null) =>
+  [
+    phone && `Tel. ${phone}`,
+    whatsapp && whatsapp !== phone && `WhatsApp ${whatsapp}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+const inbox: InboxItem[] = [
+  ...(pendBusinesses ?? []).map((b): InboxItem => ({
+    kind: "business",
+    id: b.id,
+    title: b.name,
+    details: [
+      b.address ? `📍 ${b.address}` : "Sin dirección",
+      contact(b.phone, b.whatsapp) || "Sin teléfono",
+      b.owner_id
+        ? `Lo cargó ${ownerEmail.get(b.id) ?? "un comerciante"}`
+        : "Cargado sin dueño",
+    ],
+    created_at: b.created_at ?? new Date().toISOString(),
+    links: [{ label: "Ver y editar ficha", href: `/app/negocios/${b.id}` }],
+  })),
+  ...(pendClaims ?? []).map((c): InboxItem => ({
+    kind: "claim",
+    id: c.id,
+    title: c.businesses?.name ?? "(negocio borrado)",
+    details: [
+      `Lo reclama ${c.claimer_email ?? "?"}`,
+      ...(c.businesses?.address ? [`📍 ${c.businesses.address}`] : []),
+      ...(c.businesses?.phone
+        ? [`Teléfono del local: ${c.businesses.phone} (llamá para verificar)`]
+        : []),
+    ],
+    quote: c.message,
+    warning: c.businesses?.owner_id
+      ? "Este negocio ya tiene dueño: aprobar lo transfiere"
+      : null,
+    created_at: c.created_at,
+    links: [
+      ...(c.businesses?.is_active
+        ? [
+            {
+              label: "Ficha pública",
+              href: `/negocios/${c.businesses.slug}`,
+              external: true,
+            },
+          ]
+        : []),
+      { label: "Editar", href: `/app/negocios/${c.business_id}` },
+    ],
+  })),
+  ...(pendReviews ?? []).map((r): InboxItem => ({
+    kind: "review",
+    id: r.id,
+    title: r.businesses?.name ?? "(negocio borrado)",
+    details: [`Escrita por ${r.author_name}`],
+    rating: r.rating,
+    quote: r.comment,
+    created_at: r.created_at,
+    links: r.businesses
+      ? [
+          {
+            label: "Ficha pública",
+            href: `/negocios/${r.businesses.slug}`,
+            external: true,
+          },
+        ]
+      : [],
+  })),
+  ...(pendClassifieds ?? []).map((a): InboxItem => ({
+    kind: "classified",
+    id: a.id,
+    title: a.title,
+    details: [
+      `${a.category} · de ${a.author_name}${a.price_text ? ` · ${a.price_text}` : ""}`,
+      ...(a.whatsapp ? [`WhatsApp ${a.whatsapp}`] : []),
+    ],
+    quote: a.description,
+    photo: cdnImage(a.photo_url, 320),
+    created_at: a.created_at,
+    links: [{ label: "Ver en avisos", href: "/app/admin/avisos-vecinos" }],
+  })),
+  // Lo más viejo primero: es lo que más tiempo lleva esperando
+].sort((a, b) => a.created_at.localeCompare(b.created_at));
+
+// Métricas: chicas y debajo de la bandeja. Cada una lleva al listado ya
+// filtrado cuando la pantalla de destino lo permite.
+const STATS = [
   {
-    label: "Negocios publicados",
+    label: "Publicados",
     value: activos,
-    href: "/app/admin/negocios",
-    accent: "text-green-600",
+    href: "/app/admin/negocios?estado=published",
   },
   {
-    label: "Esperando aprobación",
-    value: pendientes,
-    href: "/app/admin/negocios",
-    accent: pendientes > 0 ? "text-yellow-600" : "text-gray-400",
-    attention: pendientes > 0,
-  },
-  {
-    label: "Con dueño (autogestionados)",
+    label: "Con dueño",
     value: conDueno,
-    href: "/app/admin/negocios",
-    accent: "text-blue-600",
+    href: "/app/admin/negocios?estado=published",
+    hint: "Reclamados o cargados por el comerciante",
   },
   {
-    label: `Destacados ⭐ (${destacadosPagos} pagando · ${destacados - destacadosPagos} manuales)`,
+    label: "Destacados",
     value: destacados,
-    href: "/app/admin/negocios",
-    accent: destacados > 0 ? "text-amber-500" : "text-gray-400",
+    href: "/app/admin/negocios?estado=published",
+    hint: `${destacadosPagos} pagando · ${destacados - destacadosPagos} manuales`,
   },
   {
     label: "Suscripciones activas",
     value: susActivas,
-    href: "/app/admin/negocios",
-    accent: susActivas > 0 ? "text-green-600" : "text-gray-400",
-  },
-  {
-    label: "Avisos de vecinos pendientes",
-    value: avisosPendientes,
-    href: "/app/admin/avisos-vecinos",
-    accent: avisosPendientes > 0 ? "text-blue-600" : "text-gray-400",
-    attention: avisosPendientes > 0,
-  },
-  {
-    label: "Reseñas pendientes",
-    value: resenasPendientes,
-    href: "/app/admin/resenas",
-    accent: resenasPendientes > 0 ? "text-amber-500" : "text-gray-400",
-    attention: resenasPendientes > 0,
-  },
-  {
-    label: "Reclamos pendientes",
-    value: reclamos,
-    href: "/app/admin/reclamos",
-    accent: reclamos > 0 ? "text-blue-600" : "text-gray-400",
-    attention: reclamos > 0,
-  },
-  {
-    label: "Mensajes de vecinos",
-    value: mensajes,
-    href: "/app/admin/mensajes",
-    accent: "text-gray-700",
+    href: "/app/admin/negocios?estado=published",
   },
   {
     label: "Eventos vigentes",
     value: eventosVigentes,
     href: "/app/admin/eventos",
-    accent: "text-violet-600",
   },
   {
-    label: "Avisos activos",
+    label: "Avisos del barrio activos",
     value: alertasActivas,
     href: "/app/admin/avisos",
-    accent: "text-gray-700",
   },
   {
     label: "Turnos de farmacia cargados",
     value: turnosFuturos,
     href: "/app/admin/farmacias",
-    accent: turnosFuturos === 0 ? "text-red-500" : "text-gray-700",
-    attention: turnosFuturos === 0,
   },
+  {
+    label: "Mensajes recibidos",
+    value: mensajes,
+    href: "/app/admin/mensajes",
+  },
+];
+
+const QUICK_ACTIONS = [
+  { href: "/app/negocios/nuevo", label: "+ Cargar negocio", primary: true },
+  { href: "/app/admin/farmacias", label: "+ Turno de farmacia" },
+  { href: "/app/admin/avisos", label: "+ Aviso del barrio" },
+  { href: "/app/admin/telefonos", label: "+ Teléfono útil" },
 ];
 ---
 
-<AdminLayout title="Dashboard">
-  <div class="space-y-8">
-    <div>
-      <h1 class="text-2xl font-bold">Dashboard</h1>
-      <p class="text-sm text-gray-500">
-        El estado del sitio de un vistazo. Las tarjetas con punto necesitan tu
-        atención.
-      </p>
+<AdminLayout title="Para revisar">
+  <div class="mx-auto max-w-5xl space-y-8">
+    <div class="flex flex-wrap items-end justify-between gap-4">
+      <div>
+        <h1 class="text-2xl font-bold">Para revisar</h1>
+        <p class="text-sm text-gray-500">
+          {
+            inbox.length === 0
+              ? "Nada esperando tu decisión."
+              : `${inbox.length} ${inbox.length === 1 ? "cosa espera" : "cosas esperan"} tu decisión. Lo más viejo aparece primero.`
+          }
+        </p>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        {
+          QUICK_ACTIONS.map((a) => (
+            <a
+              href={a.href}
+              class={`inline-flex min-h-11 items-center rounded-full px-5 text-sm font-semibold ${
+                a.primary
+                  ? "bg-primary text-white hover:bg-green-700"
+                  : "bg-white text-gray-700 shadow-sm hover:bg-gray-50"
+              }`}
+            >
+              {a.label}
+            </a>
+          ))
+        }
+      </div>
     </div>
 
-    <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-      {
-        CARDS.map((card) => (
-          <a
-            href={card.href}
-            class="relative rounded-2xl bg-white p-6 shadow-sm transition hover:shadow-md"
-          >
-            {card.attention && (
-              <span class="absolute right-4 top-4 h-2.5 w-2.5 animate-pulse rounded-full bg-red-500" />
-            )}
-            <p class={`text-3xl font-bold ${card.accent}`}>{card.value}</p>
-            <p class="mt-1 text-sm text-gray-500">{card.label}</p>
-          </a>
-        ))
-      }
-    </div>
+    {
+      turnosFuturos === 0 && (
+        <a
+          href="/app/admin/farmacias"
+          class="flex items-center justify-between gap-3 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-semibold text-red-700 hover:bg-red-100"
+        >
+          <span>
+            ⚠ No hay turnos de farmacia cargados a futuro: la página de
+            farmacias quedó vacía.
+          </span>
+          <span class="whitespace-nowrap">Cargar turnos →</span>
+        </a>
+      )
+    }
 
-    <div class="relative rounded-2xl bg-white p-6 shadow-sm">
-      {
-        limitsAttention && (
-          <span class="absolute right-4 top-4 h-2.5 w-2.5 animate-pulse rounded-full bg-red-500" />
-        )
-      }
-      <h2 class="text-lg font-semibold">Límites del plan gratuito</h2>
-      <p class="mb-4 text-xs text-gray-400">
+    <ReviewInbox items={inbox} client:load />
+
+    <section class="space-y-3">
+      <h2 class="text-lg font-semibold">El sitio en números</h2>
+      <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {
+          STATS.map((s) => (
+            <a
+              href={s.href}
+              class="rounded-2xl bg-white p-4 shadow-sm transition hover:shadow-md"
+              title={s.hint}
+            >
+              <p class="text-2xl font-bold tabular-nums text-gray-800">
+                {s.value.toLocaleString("es-AR")}
+              </p>
+              <p class="text-sm text-gray-500">{s.label}</p>
+              {s.hint && <p class="mt-0.5 text-xs text-gray-400">{s.hint}</p>}
+            </a>
+          ))
+        }
+      </div>
+    </section>
+
+    <details
+      class="group rounded-2xl bg-white p-5 shadow-sm"
+      open={limitsAttention || !limits}
+    >
+      <summary
+        class="flex cursor-pointer list-none items-center justify-between gap-3 font-semibold"
+      >
+        <span>
+          Límites del plan gratuito
+          {
+            limitsAttention ? (
+              <span class="ml-2 rounded-full bg-red-100 px-2 py-0.5 text-xs text-red-700">
+                revisar
+              </span>
+            ) : (
+              <span class="ml-2 rounded-full bg-green-100 px-2 py-0.5 text-xs text-green-700">
+                todo bien
+              </span>
+            )
+          }
+        </span>
+        <span class="text-sm text-gray-400 group-open:hidden">Ver</span>
+        <span class="hidden text-sm text-gray-400 group-open:inline"
+          >Ocultar</span
+        >
+      </summary>
+
+      <p class="mb-4 mt-3 text-xs text-gray-400">
         Mientras estas barras estén en verde, el sitio cuesta $0. Supabase Free
         no factura: si un límite se llena, el servicio se frena.
       </p>
-
       {
         limits ? (
           <div class="space-y-4">
@@ -365,36 +504,6 @@ const CARDS = [
         </a>{" "}
         (la única con tarjeta: ponele límite de cuota).
       </p>
-    </div>
-
-    <div class="rounded-2xl bg-white p-6 shadow-sm">
-      <h2 class="mb-3 text-lg font-semibold">Acciones rápidas</h2>
-      <div class="flex flex-wrap gap-3">
-        <a
-          href="/app/negocios/nuevo"
-          class="rounded-full bg-primary px-5 py-2 text-sm font-semibold text-white hover:bg-green-700"
-        >
-          + Cargar negocio
-        </a>
-        <a
-          href="/app/admin/farmacias"
-          class="rounded-full bg-gray-100 px-5 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-200"
-        >
-          + Cargar turno de farmacia
-        </a>
-        <a
-          href="/app/admin/avisos"
-          class="rounded-full bg-gray-100 px-5 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-200"
-        >
-          + Publicar aviso
-        </a>
-        <a
-          href="/app/admin/telefonos"
-          class="rounded-full bg-gray-100 px-5 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-200"
-        >
-          + Agregar teléfono útil
-        </a>
-      </div>
-    </div>
+    </details>
   </div>
 </AdminLayout>
