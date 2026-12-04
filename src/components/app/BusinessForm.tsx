@@ -29,6 +29,8 @@ type Props = {
   isAdmin?: boolean;
   /** El plan Destacado desbloquea la lista de servicios y precios. */
   isFeatured?: boolean;
+  /** Nombre del barrio: el portal solo acepta negocios de adentro. */
+  barrioName?: string;
 };
 
 const slugify = (text: string) =>
@@ -48,6 +50,7 @@ export default function BusinessForm({
   selectedCategoryIds = [],
   isAdmin = false,
   isFeatured = false,
+  barrioName = "el barrio",
 }: Props) {
   const isEdit = Boolean(business?.id);
   const [adminNoOwner, setAdminNoOwner] = useState(isAdmin);
@@ -130,6 +133,22 @@ export default function BusinessForm({
 
     try {
       if (!form.name.trim()) throw new Error("El nombre es obligatorio");
+
+      // Solo negocios del barrio: la dirección tiene que salir de la lista
+      // (el servidor solo sugiere direcciones de adentro y devuelve las
+      // coordenadas). Al editar, solo si se cambió la dirección. El admin
+      // puede cargar igual (casos raros: la calle no figura en el mapa).
+      const addressChanged =
+        !isEdit || (form.address ?? "") !== (business?.address ?? "");
+      if (
+        !isAdmin &&
+        addressChanged &&
+        (!form.address?.trim() || form.lat == null || form.lng == null)
+      ) {
+        throw new Error(
+          `Elegí la dirección de la lista de sugerencias. Solo se aceptan negocios ubicados en ${barrioName}.`,
+        );
+      }
 
       const payload = {
         name: form.name.trim(),
@@ -316,6 +335,7 @@ export default function BusinessForm({
         <div>
           <label className="mb-1 block text-sm font-semibold">Dirección</label>
           <AddressAutocomplete
+            barrioName={barrioName}
             value={form.address ?? ""}
             onChange={(address) => {
               // Tipeo manual: la dirección cambió, las coordenadas viejas no valen
@@ -327,8 +347,11 @@ export default function BusinessForm({
               setSaved(false);
             }}
           />
-          <p className="mt-1 text-xs text-gray-400">
-            Elegí una de las sugerencias y tu negocio aparece en el mapa
+          <p className="mt-1 text-xs text-gray-500">
+            Solo negocios de {barrioName}. Elegí tu dirección de la lista y tu
+            negocio aparece en el mapa.
+            {isAdmin &&
+              " (Como admin podés cargar una dirección escrita a mano.)"}
           </p>
         </div>
         <div>

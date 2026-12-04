@@ -8,6 +8,8 @@ type Props = {
   /** Eligió una sugerencia: dirección normalizada + coordenadas. */
   onSelect: (address: string, lat: number | null, lng: number | null) => void;
   placeholder?: string;
+  /** Nombre del barrio, para el aviso cuando no hay resultados */
+  barrioName?: string;
 };
 
 type Suggestion = { placeId: string; texto: string };
@@ -22,11 +24,15 @@ export default function AddressAutocomplete({
   onChange,
   onSelect,
   placeholder = "Calle y altura (ej: H. Yrigoyen 1234)",
+  barrioName = "el barrio",
 }: Props) {
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
   const [open, setOpen] = useState(false);
   const [highlighted, setHighlighted] = useState(-1);
   const [resolving, setResolving] = useState(false);
+  // Buscó y no hubo resultados (el servidor solo sugiere direcciones de
+  // adentro del barrio): se avisa en vez de dejar el desplegable vacío
+  const [noResults, setNoResults] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
@@ -57,6 +63,7 @@ export default function AddressAutocomplete({
     if (q.trim().length < 4) {
       setSuggestions([]);
       setOpen(false);
+      setNoResults(false);
       return;
     }
     debounceRef.current = setTimeout(async () => {
@@ -73,6 +80,7 @@ export default function AddressAutocomplete({
         if (seq !== seqRef.current) return; // llegó tarde
         setSuggestions(data.suggestions ?? []);
         setOpen((data.suggestions ?? []).length > 0);
+        setNoResults((data.suggestions ?? []).length === 0);
         setHighlighted(-1);
       } catch {
         /* sin sugerencias no se rompe nada: sigue siendo un input normal */
@@ -82,6 +90,7 @@ export default function AddressAutocomplete({
 
   const pick = async (s: Suggestion) => {
     setOpen(false);
+    setNoResults(false);
     setSuggestions([]);
     setResolving(true);
     try {
@@ -153,6 +162,13 @@ export default function AddressAutocomplete({
             </li>
           ))}
         </ul>
+      )}
+
+      {noResults && !open && (
+        <p className="mt-1 text-xs font-semibold text-amber-700">
+          No encontramos esa dirección dentro de {barrioName}. Probá solo con la
+          calle, sin la altura.
+        </p>
       )}
     </div>
   );

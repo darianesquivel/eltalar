@@ -102,9 +102,15 @@ const statusInfo = STATUS_INFO[business.status] ?? STATUS_INFO.pending;
           instagram: business.instagram,
           website: business.website,
           services: business.services,
+          // Sin esto, guardar cualquier cambio borraba las coordenadas
+          // (el form manda lat/lng en el update) y el negocio salía del mapa
+          lat: business.lat,
+          lng: business.lng,
         }}
         selectedCategoryIds={selectedCategoryIds}
         isFeatured={business.is_featured === true}
+        isAdmin={Astro.locals.isAdmin}
+        barrioName={Astro.locals.barrio.name}
         client:load
       />
     </div>
