@@ -266,10 +266,13 @@ export async function getBusinessesPage(
   if (order === "destacados") {
     // Pagos primero, después reclamados (has_owner: columna generada sobre
     // owner_id), después el resto; alfabético adentro de cada grupo.
+    // nullsFirst: false es clave: en Postgres un DESC pone los NULL ARRIBA,
+    // así que un negocio con is_featured/priority en null (cargas viejas o
+    // importadas) se colaba antes que los destacados y los reclamados.
     query = query
-      .order("is_featured", { ascending: false })
-      .order("has_owner", { ascending: false })
-      .order("priority", { ascending: false });
+      .order("is_featured", { ascending: false, nullsFirst: false })
+      .order("has_owner", { ascending: false, nullsFirst: false })
+      .order("priority", { ascending: false, nullsFirst: false });
   }
 
   const { data, error, count } = await query
