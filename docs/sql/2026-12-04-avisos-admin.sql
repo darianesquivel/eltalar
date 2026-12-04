@@ -27,8 +27,9 @@ declare
   v_secret text := '<SECRETO>';
   v_id     uuid;
 begin
-  if v_secret = '<SECRETO>' then
-    raise exception 'Reemplazá <SECRETO> por el valor de ADMIN_NOTIFY_SECRET';
+  -- El secreto de openssl son 64 caracteres hexadecimales
+  if v_secret !~ '^[0-9a-f]{32,}$' then
+    raise exception 'Poné el valor de ADMIN_NOTIFY_SECRET en v_secret';
   end if;
 
   select id into v_id from vault.secrets where name = 'admin_notify_url';
