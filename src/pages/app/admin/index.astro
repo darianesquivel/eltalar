@@ -4,6 +4,10 @@ import { createSupabaseServer } from "../../../lib/supabase/server";
 import { getAdminBarrio } from "../../../lib/barrio";
 import { todayInArgentina } from "../../../lib/hours";
 import { cdnImage } from "../../../lib/images";
+import {
+  getBarrioBoundary,
+  pointInBoundary,
+} from "../../../lib/barrioBoundary";
 import ReviewInbox, {
   type InboxItem,
 } from "../../../components/app/ReviewInbox";
@@ -159,7 +163,9 @@ const [
 ] = await Promise.all([
   supabase
     .from("businesses")
-    .select("id, name, slug, address, phone, whatsapp, owner_id, created_at")
+    .select(
+      "id, name, slug, address, phone, whatsapp, owner_id, created_at, lat, lng",
+    )
     .eq("barrio_id", barrio.id)
     .eq("status", "pending")
     .order("created_at"),
@@ -200,6 +206,19 @@ const ownerEmail = new Map(
   (ownerInfo ?? []).map((o) => [o.business_id, o.owner_email]),
 );
 
+// ¿El pendiente está adentro del barrio? (polígono de OSM; si no se pudo
+// obtener, no se marca nada)
+const boundary = await getBarrioBoundary(barrio);
+const locationWarning = (lat: number | null, lng: number | null) => {
+  if (lat == null || lng == null) {
+    return `Sin ubicación en el mapa: confirmá que esté en ${barrio.name}`;
+  }
+  if (boundary && !pointInBoundary(lat, lng, boundary)) {
+    return `Queda FUERA de ${barrio.name} según el mapa`;
+  }
+  return null;
+};
+
 const contact = (phone?: string | null, whatsapp?: string | null) =>
   [
     phone && `Tel. ${phone}`,
@@ -220,6 +239,7 @@ const inbox: InboxItem[] = [
         ? `Lo cargó ${ownerEmail.get(b.id) ?? "un comerciante"}`
         : "Cargado sin dueño",
     ],
+    warning: locationWarning(b.lat, b.lng),
     created_at: b.created_at ?? new Date().toISOString(),
     links: [{ label: "Ver y editar ficha", href: `/app/negocios/${b.id}` }],
   })),

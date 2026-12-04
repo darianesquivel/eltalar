@@ -1,5 +1,10 @@
 import type { APIRoute } from "astro";
 import { rateLimit, tooMany } from "../../lib/rateLimit";
+import {
+  getBarrioBoundary,
+  pointInBoundary,
+  withinRadius,
+} from "../../lib/barrioBoundary";
 
 /**
  * Autocompletado de direcciones para el formulario de negocios.
@@ -103,13 +108,16 @@ export const GET: APIRoute = async ({ url, locals, clientAddress }) => {
     try {
       const r = decodeToken(placeId);
 
-      const address =
-        typeof r.a === "string" && r.a.length <= 200 ? r.a : null;
+      const address = typeof r.a === "string" && r.a.length <= 200 ? r.a : null;
+      // Adentro del límite real del barrio (polígono de OSM); si no se
+      // pudo obtener, alcanza con estar en la zona (radio)
+      const boundary = await getBarrioBoundary(barrio);
       const enBarrio =
         typeof r.lat === "number" &&
         typeof r.lng === "number" &&
-        Math.abs(r.lat - barrio.lat) <= dLat * 1.2 &&
-        Math.abs(r.lng - barrio.lng) <= dLng * 1.2;
+        (boundary
+          ? pointInBoundary(r.lat, r.lng, boundary)
+          : withinRadius(barrio, r.lat, r.lng));
 
       if (!address && !enBarrio) {
         return json({ error: "placeId inválido" }, 400);
@@ -153,6 +161,10 @@ export const GET: APIRoute = async ({ url, locals, clientAddress }) => {
     features = await searchPhoton(conAltura[1], bbox, barrio.lat, barrio.lng);
   }
 
+  // Solo direcciones DENTRO del barrio: la caja de búsqueda es un cuadrado
+  // de 6 km que se mete en Pacheco, Troncos del Talar, etc.
+  const boundary = await getBarrioBoundary(barrio);
+
   const vistos = new Set<string>();
   const suggestions: { placeId: string; texto: string }[] = [];
   for (const f of features) {
@@ -160,6 +172,14 @@ export const GET: APIRoute = async ({ url, locals, clientAddress }) => {
     if (!texto || vistos.has(texto)) continue; // dedup de segmentos repetidos
     vistos.add(texto);
     const [lon, lat] = f.geometry?.coordinates ?? [];
+    if (
+      boundary &&
+      typeof lat === "number" &&
+      typeof lon === "number" &&
+      !pointInBoundary(lat, lon, boundary)
+    ) {
+      continue;
+    }
     suggestions.push({
       placeId: encodeToken({
         a: texto,
