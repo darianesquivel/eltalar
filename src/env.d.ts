@@ -8,3 +8,11 @@ declare namespace App {
     barrio: import("./lib/barrio").Barrio;
   }
 }
+
+interface ImportMetaEnv {
+  readonly RESEND_API_KEY?: string;
+  readonly NOTIFY_FROM?: string;
+  readonly ADMIN_NOTIFY_EMAILS?: string;
+  readonly ADMIN_NOTIFY_SECRET?: string;
+  readonly CRON_SECRET?: string;
+}

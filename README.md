@@ -33,6 +33,13 @@ PUBLIC_SUPABASE_ANON_KEY=...
 SUPABASE_SERVICE_ROLE_KEY=...   # solo server; NUNCA con prefijo PUBLIC_
 MP_ACCESS_TOKEN=...             # access token de Mercado Pago
 MP_FEATURED_PRICE=5000          # precio mensual del plan Destacado (ARS)
+
+# Opcionales (avisos por mail al admin, ver docs/sql/2026-12-04-avisos-admin.sql):
+RESEND_API_KEY=...              # API key de resend.com
+ADMIN_NOTIFY_SECRET=...         # mismo valor que el secreto del Vault de Supabase
+NOTIFY_FROM=...                 # remitente; default onboarding@resend.dev
+ADMIN_NOTIFY_EMAILS=...         # destinatarios (coma); default: tabla admin_users
+CRON_SECRET=...                 # protege los crons de Vercel
 ```
 
 ## Deploy

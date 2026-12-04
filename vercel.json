@@ -5,6 +5,10 @@
     {
       "path": "/api/cron/avisos",
       "schedule": "0 9 * * *"
+    },
+    {
+      "path": "/api/cron/resumen-admin",
+      "schedule": "0 12 * * *"
     }
   ]
 }
