@@ -68,6 +68,20 @@ export default function BusinessForm({
     useState<string[]>(selectedCategoryIds);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Aviso de posible duplicado (solo en alta): antes de crear se buscan
+  // negocios parecidos; si hay, se muestran y hay que confirmar.
+  type Similar = {
+    id: string;
+    name: string;
+    slug: string;
+    address: string | null;
+    has_owner: boolean;
+    is_active: boolean;
+    reason: string;
+  };
+  const [similar, setSimilar] = useState<Similar[]>([]);
+  const [dupConfirmed, setDupConfirmed] = useState(false);
   const [saved, setSaved] = useState(false);
 
   const set = (field: keyof BusinessFormData) => (e: any) => {
@@ -75,6 +89,11 @@ export default function BusinessForm({
     // Update funcional: evita pisar cambios con un closure viejo de `form`
     setForm((f) => ({ ...f, [field]: value }));
     setSaved(false);
+    // Si cambia el nombre o el teléfono, hay que volver a chequear duplicados
+    if (field === "name" || field === "phone" || field === "whatsapp") {
+      setDupConfirmed(false);
+      setSimilar([]);
+    }
   };
 
   const toggleCat = (id: string) => {
@@ -141,6 +160,23 @@ export default function BusinessForm({
         } = await supabaseBrowser.auth.getUser();
         if (!user) throw new Error("Sesión expirada, volvé a ingresar");
         if (!barrioId) throw new Error("Falta el barrio del negocio");
+
+        if (!dupConfirmed) {
+          // Si la función todavía no existe en la base, se sigue sin avisar
+          const { data: found } = await supabaseBrowser.rpc(
+            "find_similar_businesses",
+            {
+              p_barrio_id: barrioId,
+              p_name: payload.name,
+              p_phone: payload.phone ?? payload.whatsapp,
+            },
+          );
+          if (found && found.length > 0) {
+            setSimilar(found as Similar[]);
+            setSaving(false);
+            return;
+          }
+        }
 
         let slug = slugify(form.name);
 
@@ -334,6 +370,82 @@ export default function BusinessForm({
           />
         </div>
       </div>
+
+      {similar.length > 0 && !dupConfirmed && (
+        <div
+          role="alert"
+          className="space-y-3 rounded-2xl border border-amber-200 bg-amber-50 p-4"
+        >
+          <p className="font-semibold text-amber-800">
+            Ojo: ya hay{" "}
+            {similar.length === 1
+              ? "un negocio parecido"
+              : "negocios parecidos"}{" "}
+            cargado
+            {similar.length === 1 ? "" : "s"}
+          </p>
+          <ul className="space-y-2">
+            {similar.map((b) => (
+              <li
+                key={b.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white p-3 text-sm"
+              >
+                <span>
+                  <strong>{b.name}</strong>
+                  {b.address && ` · ${b.address}`}
+                  <span className="text-gray-500">
+                    {" "}
+                    · {b.reason.toLowerCase()}
+                  </span>
+                </span>
+                <span className="flex flex-wrap gap-3 font-semibold text-primary">
+                  {b.is_active && (
+                    <a
+                      href={`/negocios/${b.slug}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="hover:underline"
+                    >
+                      Ver ficha
+                    </a>
+                  )}
+                  {isAdmin ? (
+                    <a
+                      href={`/app/negocios/${b.id}`}
+                      className="hover:underline"
+                    >
+                      Editar ese
+                    </a>
+                  ) : (
+                    !b.has_owner && (
+                      <a
+                        href={`/app/reclamar/${b.id}`}
+                        className="hover:underline"
+                      >
+                        ¿Es tuyo? Reclamalo
+                      </a>
+                    )
+                  )}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <p className="text-sm text-amber-800">
+            Si es el mismo negocio, no lo cargues de nuevo
+            {isAdmin
+              ? ": editá el que ya existe."
+              : ": reclamalo para poder editarlo."}{" "}
+            Si es otro, seguí.
+          </p>
+          <button
+            type="button"
+            onClick={() => setDupConfirmed(true)}
+            className="rounded-xl border border-amber-300 bg-white px-4 py-2 text-sm font-semibold text-amber-800 hover:bg-amber-100"
+          >
+            Es otro negocio, quiero cargarlo igual
+          </button>
+        </div>
+      )}
 
       {error && (
         <p className="rounded-xl bg-red-50 p-3 text-sm text-red-600">{error}</p>

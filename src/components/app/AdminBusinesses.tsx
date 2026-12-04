@@ -15,6 +15,7 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { supabaseBrowser } from "../../lib/supabase/browser";
+import { deleteBusiness } from "../../lib/admin/deleteBusiness";
 
 type AdminBusiness = {
   id: string;
@@ -342,39 +343,7 @@ export default function AdminBusinesses({
     setBusy(id);
     setActionError(null);
     try {
-      // Las URLs de las fotos se leen antes (la fila de business_photos cae
-      // en cascada al borrar el negocio), pero el storage se limpia DESPUÉS:
-      // si el borrado de la fila falla, no perdemos los archivos.
-      const { data: photos } = await supabaseBrowser
-        .from("business_photos")
-        .select("url")
-        .eq("business_id", id);
-
-      const { error } = await supabaseBrowser
-        .from("businesses")
-        .delete()
-        .eq("id", id);
-      if (error) throw error;
-
-      const marker = "/business-photos/";
-      const paths = (photos ?? [])
-        .map((p) => {
-          const idx = p.url.indexOf(marker);
-          return idx === -1
-            ? null
-            : decodeURIComponent(p.url.slice(idx + marker.length));
-        })
-        .filter((p): p is string => Boolean(p));
-
-      if (paths.length > 0) {
-        const { error: storageError } = await supabaseBrowser.storage
-          .from("business-photos")
-          .remove(paths);
-        if (storageError) {
-          // El negocio ya no existe: solo quedan archivos huérfanos en storage
-          console.error("Error limpiando fotos del storage", storageError);
-        }
-      }
+      await deleteBusiness(id);
 
       setItems((prev) => prev.filter((b) => b.id !== id));
       setTotal((n) => Math.max(0, n - 1));

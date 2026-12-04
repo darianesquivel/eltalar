@@ -298,6 +298,7 @@ export type Database = {
           plan: string | null;
           priority: number | null;
           rating_avg: number | null;
+          verified_at: string | null;
           rating_count: number;
           seo_description: string | null;
           seo_title: string | null;
@@ -766,6 +767,62 @@ export type Database = {
       };
     };
     Functions: {
+      admin_mark_verified: {
+        Args: { p_business_id: string };
+        Returns: undefined;
+      };
+      admin_dismiss_duplicate: {
+        Args: { p_a: string; p_b: string };
+        Returns: undefined;
+      };
+      admin_possible_duplicates: {
+        Args: { p_barrio_id: string };
+        Returns: {
+          a_id: string;
+          a_name: string;
+          a_slug: string;
+          a_address: string | null;
+          a_phone: string | null;
+          a_status: string;
+          a_is_active: boolean;
+          a_owner: boolean;
+          a_created_at: string | null;
+          b_id: string;
+          b_name: string;
+          b_slug: string;
+          b_address: string | null;
+          b_phone: string | null;
+          b_status: string;
+          b_is_active: boolean;
+          b_owner: boolean;
+          b_created_at: string | null;
+          reason: string;
+          score: number;
+        }[];
+      };
+      admin_incomplete_businesses: {
+        Args: { p_barrio_id: string };
+        Returns: {
+          id: string;
+          name: string;
+          slug: string;
+          has_owner: boolean;
+          verified_at: string | null;
+          missing: string[];
+        }[];
+      };
+      find_similar_businesses: {
+        Args: { p_barrio_id: string; p_name: string; p_phone?: string | null };
+        Returns: {
+          id: string;
+          name: string;
+          slug: string;
+          address: string | null;
+          has_owner: boolean;
+          is_active: boolean;
+          reason: string;
+        }[];
+      };
       admin_remove_owner: {
         Args: { p_business_id: string };
         Returns: undefined;
@@ -814,7 +871,10 @@ export type Database = {
       };
       expirar_avisos: { Args: never; Returns: undefined };
       is_admin: { Args: never; Returns: boolean };
-      refresh_business_rating: { Args: { p_business_id: string }; Returns: undefined };
+      refresh_business_rating: {
+        Args: { p_business_id: string };
+        Returns: undefined;
+      };
       renovar_aviso: { Args: { p_id: string }; Returns: string };
       today_ar: { Args: never; Returns: string };
     };
