@@ -1,0 +1,22 @@
+---
+import AdminLayout from "../../../layouts/AdminLayout.astro";
+import DataQuality from "../../../components/app/DataQuality";
+import { getAdminBarrio } from "../../../lib/barrio";
+
+const barrio = await getAdminBarrio(Astro);
+---
+
+<AdminLayout title="Calidad de datos">
+  <div class="mx-auto max-w-5xl space-y-6">
+    <div>
+      <h1 class="text-2xl font-bold">Calidad de datos</h1>
+      <p class="text-sm text-gray-500">
+        Negocios que parecen cargados dos veces y fichas publicadas a las que
+        les falta información. Antes de borrar un duplicado, fijate cuál tiene
+        dueño, fotos y horarios: ese es el que conviene dejar.
+      </p>
+    </div>
+
+    <DataQuality barrioId={barrio.id} client:load />
+  </div>
+</AdminLayout>

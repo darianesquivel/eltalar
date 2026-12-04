@@ -14,6 +14,7 @@ import {
   CalendarDays,
   Star,
   Newspaper,
+  ShieldCheck,
 } from "@lucide/astro";
 import NavLoader from "../components/NavLoader.astro";
 import { createSupabaseServer } from "../lib/supabase/server";
@@ -139,6 +140,11 @@ const NAV_GROUPS: { title: string | null; items: NavItem[] }[] = [
         badge: pendAvisos,
       },
       { href: "/app/admin/mensajes", label: "Mensajes", icon: Mail },
+      {
+        href: "/app/admin/calidad",
+        label: "Calidad de datos",
+        icon: ShieldCheck,
+      },
     ],
   },
   {
