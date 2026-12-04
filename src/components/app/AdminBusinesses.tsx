@@ -70,11 +70,19 @@ function applyTabFilter<T extends { eq: any; not: any }>(
 type AdminBusinessesProps = {
   /** Barrio elegido en el selector del panel (multi-barrio). */
   barrioId: string;
+  /** Pestaña inicial (?estado= en la URL): los links del dashboard llegan filtrados */
+  initialTab?: StatusTab;
 };
+
+export const isStatusTab = (v: string | null): v is StatusTab =>
+  TABS.some((t) => t.key === v);
 
 // La lista se filtra y pagina EN LA BASE (Supabase corta cualquier select en
 // 1000 filas: con 1700 negocios, "traer todo" mostraba una lista incompleta).
-export default function AdminBusinesses({ barrioId }: AdminBusinessesProps) {
+export default function AdminBusinesses({
+  barrioId,
+  initialTab = "published",
+}: AdminBusinessesProps) {
   // Filtros (aplican a la tabla principal)
   const [query, setQuery] = useState("");
   const [debounced, setDebounced] = useState("");
@@ -82,7 +90,7 @@ export default function AdminBusinesses({ barrioId }: AdminBusinessesProps) {
   const [categories, setCategories] = useState<CategoryOption[]>([]);
 
   // Tabla izquierda: negocios del estado elegido, paginados
-  const [tab, setTab] = useState<StatusTab>("published");
+  const [tab, setTab] = useState<StatusTab>(initialTab);
   const [counts, setCounts] = useState<Record<StatusTab, number>>({
     published: 0,
     hidden: 0,
@@ -231,6 +239,14 @@ export default function AdminBusinesses({ barrioId }: AdminBusinessesProps) {
     setPage(0);
     loadAll(0, debounced, categoryId, tab);
   }, [debounced, categoryId, tab]);
+
+  // La pestaña queda en la URL: al recargar o volver atrás, seguís donde estabas
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("estado") === tab) return;
+    url.searchParams.set("estado", tab);
+    history.replaceState(history.state, "", url);
+  }, [tab]);
 
   const goToPage = (p: number) => {
     setPage(p);

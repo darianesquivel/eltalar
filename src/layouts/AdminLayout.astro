@@ -96,50 +96,70 @@ type NavItem = {
   badge?: number;
 };
 
-const NAV: NavItem[] = [
+// Agrupado por tipo de tarea: arriba lo que pide decisiones (moderación),
+// abajo el contenido que cargás vos.
+const NAV_GROUPS: { title: string | null; items: NavItem[] }[] = [
   {
-    href: "/app/admin",
-    label: "Dashboard",
-    icon: LayoutDashboard,
-    exact: true,
+    title: null,
+    items: [
+      {
+        href: "/app/admin",
+        label: "Para revisar",
+        icon: LayoutDashboard,
+        exact: true,
+        badge: pendNegocios + pendReclamos + pendResenas + pendAvisos,
+      },
+    ],
   },
   {
-    href: "/app/admin/negocios",
-    label: "Negocios",
-    icon: Store,
-    badge: pendNegocios,
+    title: "Moderación",
+    items: [
+      {
+        href: "/app/admin/negocios",
+        label: "Negocios",
+        icon: Store,
+        badge: pendNegocios,
+      },
+      {
+        href: "/app/admin/reclamos",
+        label: "Reclamos",
+        icon: UserCheck,
+        badge: pendReclamos,
+      },
+      {
+        href: "/app/admin/resenas",
+        label: "Reseñas",
+        icon: Star,
+        badge: pendResenas,
+      },
+      {
+        href: "/app/admin/avisos-vecinos",
+        label: "Avisos de vecinos",
+        icon: Newspaper,
+        badge: pendAvisos,
+      },
+      { href: "/app/admin/mensajes", label: "Mensajes", icon: Mail },
+    ],
   },
-  { href: "/app/admin/eventos", label: "Eventos", icon: CalendarDays },
   {
-    href: "/app/admin/reclamos",
-    label: "Reclamos",
-    icon: UserCheck,
-    badge: pendReclamos,
+    title: "Contenido",
+    items: [
+      { href: "/app/admin/eventos", label: "Eventos", icon: CalendarDays },
+      // exact: si no, /avisos también se marca activo estando en /avisos-vecinos
+      {
+        href: "/app/admin/avisos",
+        label: "Avisos del barrio",
+        icon: Megaphone,
+        exact: true,
+      },
+      { href: "/app/admin/farmacias", label: "Turnos farmacia", icon: Pill },
+      { href: "/app/admin/telefonos", label: "Teléfonos", icon: Phone },
+      { href: "/app/admin/categorias", label: "Categorías", icon: Tags },
+    ],
   },
-  {
-    href: "/app/admin/resenas",
-    label: "Reseñas",
-    icon: Star,
-    badge: pendResenas,
-  },
-  // exact: si no, /avisos también se marca activo estando en /avisos-vecinos
-  {
-    href: "/app/admin/avisos",
-    label: "Avisos del barrio",
-    icon: Megaphone,
-    exact: true,
-  },
-  {
-    href: "/app/admin/avisos-vecinos",
-    label: "Avisos de vecinos",
-    icon: Newspaper,
-    badge: pendAvisos,
-  },
-  { href: "/app/admin/telefonos", label: "Teléfonos", icon: Phone },
-  { href: "/app/admin/farmacias", label: "Turnos farmacia", icon: Pill },
-  { href: "/app/admin/categorias", label: "Categorías", icon: Tags },
-  { href: "/app/admin/mensajes", label: "Mensajes", icon: Mail },
 ];
+
+const NAV = NAV_GROUPS.flatMap((g) => g.items);
 
 const isActive = (item: NavItem) =>
   item.exact ? path === item.href : path.startsWith(item.href);
@@ -193,30 +213,39 @@ const isActive = (item: NavItem) =>
 
         <nav class="flex flex-1 flex-col gap-1 overflow-y-auto p-3">
           {
-            NAV.map((item) => (
-              <a
-                href={item.href}
-                class={`flex items-center gap-3 rounded-xl px-4 py-2.5 text-sm font-medium transition ${
-                  isActive(item)
-                    ? "bg-primary text-white"
-                    : "text-gray-600 hover:bg-gray-100"
-                }`}
-              >
-                <item.icon size={18} />
-                <span class="flex-1">{item.label}</span>
-                {item.badge ? (
-                  <span
-                    class={`min-w-6 rounded-full px-1.5 py-0.5 text-center text-xs font-bold tabular-nums ${
+            NAV_GROUPS.map((group) => (
+              <>
+                {group.title && (
+                  <p class="px-4 pb-1 pt-4 text-xs font-semibold uppercase tracking-wide text-gray-400">
+                    {group.title}
+                  </p>
+                )}
+                {group.items.map((item) => (
+                  <a
+                    href={item.href}
+                    class={`flex items-center gap-3 rounded-xl px-4 py-2.5 text-sm font-medium transition ${
                       isActive(item)
-                        ? "bg-white text-primary"
-                        : "bg-red-500 text-white"
+                        ? "bg-primary text-white"
+                        : "text-gray-600 hover:bg-gray-100"
                     }`}
-                    aria-label={`${item.badge} pendientes`}
                   >
-                    {item.badge}
-                  </span>
-                ) : null}
-              </a>
+                    <item.icon size={18} />
+                    <span class="flex-1">{item.label}</span>
+                    {item.badge ? (
+                      <span
+                        class={`min-w-6 rounded-full px-1.5 py-0.5 text-center text-xs font-bold tabular-nums ${
+                          isActive(item)
+                            ? "bg-white text-primary"
+                            : "bg-red-500 text-white"
+                        }`}
+                        aria-label={`${item.badge} pendientes`}
+                      >
+                        {item.badge}
+                      </span>
+                    ) : null}
+                  </a>
+                ))}
+              </>
             ))
           }
         </nav>
