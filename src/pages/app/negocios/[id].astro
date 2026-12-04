@@ -9,6 +9,8 @@ import OffersManager from "../../../components/app/OffersManager";
 import DeleteBusiness from "../../../components/app/DeleteBusiness";
 import { ArrowLeft } from "@lucide/astro";
 import { createSupabaseServer } from "../../../lib/supabase/server";
+import BusinessAlerts from "../../../components/app/BusinessAlerts.astro";
+import { businessHealth } from "../../../lib/businessHealth";
 
 const { id } = Astro.params;
 const supabase = createSupabaseServer(Astro);
@@ -43,6 +45,9 @@ const selectedCategoryIds =
 
 const justCreated = Astro.url.searchParams.has("creado");
 
+// Cartel rojo arriba: datos que faltan y dirección fuera del barrio
+const issues = await businessHealth(business, Astro.locals.barrio);
+
 const STATUS_INFO: Record<string, { label: string; class: string }> = {
   pending: { label: "En revisión", class: "bg-yellow-100 text-yellow-700" },
   approved: { label: "Publicado", class: "bg-green-100 text-green-700" },
@@ -69,6 +74,8 @@ const statusInfo = STATUS_INFO[business.status] ?? STATUS_INFO.pending;
         </div>
       )
     }
+
+    {!justCreated && <BusinessAlerts issues={issues} />}
 
     <div class="flex items-center gap-3">
       <h1 class="text-2xl font-bold">{business.name}</h1>

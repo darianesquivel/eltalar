@@ -1,0 +1,41 @@
+---
+import type { HealthIssue } from "../../lib/businessHealth";
+
+interface Props {
+  issues: HealthIssue[];
+  /** Nombre del negocio (en Mi panel, donde puede haber varios) */
+  name?: string;
+  /** Link para ir a completar (en Mi panel) */
+  href?: string;
+}
+
+const { issues, name, href } = Astro.props;
+const severe = issues.some((i) => i.severe);
+---
+
+{
+  issues.length > 0 && (
+    <div
+      role="alert"
+      class="space-y-2 rounded-2xl border-2 border-red-300 bg-red-50 p-5 text-red-800"
+    >
+      <p class="font-bold">
+        {severe ? "⚠ Hay un problema con tu negocio" : "⚠ Falta cargar datos"}
+        {name && <span> en «{name}»</span>}
+      </p>
+      <ul class="list-disc space-y-1 pl-5 text-sm">
+        {issues.map((i) => (
+          <li class={i.severe ? "font-semibold" : ""}>{i.text}</li>
+        ))}
+      </ul>
+      {href && (
+        <a
+          href={href}
+          class="inline-block rounded-full bg-red-600 px-5 py-2 text-sm font-semibold text-white hover:bg-red-700"
+        >
+          Completar ahora
+        </a>
+      )}
+    </div>
+  )
+}
